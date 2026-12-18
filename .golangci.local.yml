@@ -1,0 +1,26 @@
+# Локальная часть конфига golangci-lint: task lint-config дописывает её к эталону, встроенному
+# в platform-ci (слои hygiene и golden-path), и собирает .golangci.yml (не коммитится).
+# Правила depguard — прямые импорты otelx; имена с префиксом local-. Транзитивный граф
+# проверяет internal/archtest (ADR 0004).
+linters:
+  settings:
+    depguard:
+      rules:
+        local-otelx:
+          list-mode: lax
+          files:
+            - "$all"
+            - "!$test"
+          deny:
+            - pkg: github.com/a1exv1/go-platform-core/config
+              desc: otelx зависит из core только от buildinfo
+            - pkg: github.com/a1exv1/go-platform-core/health
+              desc: otelx зависит из core только от buildinfo
+            - pkg: github.com/a1exv1/go-platform-core/lifecycle
+              desc: otelx зависит из core только от buildinfo
+            - pkg: github.com/a1exv1/go-platform-core/logx
+              desc: otelx зависит из core только от buildinfo
+            - pkg: github.com/a1exv1/go-platform-httpserver
+              desc: модули технологий не зависят друг от друга
+            - pkg: github.com/a1exv1/go-platform-pg
+              desc: модули технологий не зависят друг от друга
