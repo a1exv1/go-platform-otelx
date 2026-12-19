@@ -4,7 +4,9 @@
 
 ## [Unreleased]
 
-Сторонние метрики `client_golang` в `/metrics` ([ADR 0006](docs/adr/0006-prometheus-collectors.md)). Изменение добавляющее.
+## [0.3.0] - 2026-12-19
+
+Сторонние метрики `client_golang` в `/metrics` ([ADR 0006](docs/adr/0006-prometheus-collectors.md)). Требует `github.com/a1exv1/go-platform-core` v0.4.0. Изменение добавляющее.
 
 ### Добавлено
 
@@ -98,6 +100,7 @@
 2. Имя пакета (`otelx`), API и переменные `OTEL_*` не изменились. Переход ядра на новый путь — в разделе «Что сделать руками» CHANGELOG `go-platform-core` v0.2.0.
 3. В конфигурации линтеров (depguard) заменить разрешённый путь на `github.com/a1exv1/go-platform-otelx`.
 
-[Unreleased]: https://github.com/a1exv1/go-platform-otelx/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/a1exv1/go-platform-otelx/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/a1exv1/go-platform-otelx/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/a1exv1/go-platform-otelx/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/a1exv1/go-platform-otelx/releases/tag/v0.1.0
