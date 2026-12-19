@@ -27,7 +27,7 @@ func TestPrometheusHandlerPartialOnError(t *testing.T) {
 	var buf bytes.Buffer
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(failingCollector{ok: prometheus.NewDesc("platform_ok", "ok", nil, nil)})
-	h := newPrometheusHandler(reg, newErrorLogger(t.Context(), slog.New(slog.NewJSONHandler(&buf, nil))))
+	h := newPrometheusHandler(reg, reg, newErrorLogger(t.Context(), slog.New(slog.NewJSONHandler(&buf, nil))))
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))

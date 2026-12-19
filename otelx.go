@@ -55,6 +55,12 @@ func Setup(ctx context.Context, cfg Config, info buildinfo.Info, opts ...Option)
 		return fail(err)
 	}
 	cfg = cfg.resolve()
+	if n := len(o.promCollectors) + len(o.promGatherers); n > 0 && (cfg.Disabled || cfg.MetricsExporter != exporterPrometheus) {
+		// Обработчика /metrics нет: сторонние источники не собираются. Смена
+		// OTEL_METRICS_EXPORTER не должна ронять сервис — только предупреждение.
+		o.log.WarnContext(ctx, "otelx: prometheus collectors ignored: no Prometheus metrics handler",
+			"metrics_exporter", cfg.MetricsExporter, "sdk_disabled", cfg.Disabled, "sources", n)
+	}
 
 	prop := o.propagator
 	if prop == nil {
@@ -157,7 +163,10 @@ func (t *Telemetry) both(tf func(*sdktrace.TracerProvider) error, mf func(*sdkme
 }
 
 // MetricsHandler отдаёт метрики в формате Prometheus при
-// OTEL_METRICS_EXPORTER=prometheus; иначе отвечает 404.
+// OTEL_METRICS_EXPORTER=prometheus; иначе отвечает 404. Кроме метрик OTel и
+// process_* отдаёт источники [WithPrometheusCollectors] и
+// [WithPrometheusGatherer]; при совпадении имени с инструментом OTel,
+// созданным после Setup, выигрывает OTel, а конфликт уходит в лог.
 func (t *Telemetry) MetricsHandler() http.Handler { return t.metrics }
 
 // TracerProvider возвращает провайдер трейсов (noop при OTEL_SDK_DISABLED).

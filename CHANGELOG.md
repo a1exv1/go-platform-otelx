@@ -4,11 +4,29 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-19
+
+Сторонние метрики `client_golang` в `/metrics` ([ADR 0006](docs/adr/0006-prometheus-collectors.md)). Требует `github.com/a1exv1/go-platform-core` v0.4.0. Изменение добавляющее.
+
+### Добавлено
+
+- Опции `Setup` `WithPrometheusCollectors(cs...)` и `WithPrometheusGatherer(g)`: метрики `client_golang` отдаются в `Telemetry.MetricsHandler()` рядом с метриками OTel, под исходными именами и с исходными метками. Это мост на время переезда с `client_golang` и способ подключить библиотеки, которые отдают `prometheus.Collector` или принимают `prometheus.Registerer`.
+  - Совпадение имени с метрикой `otelx` или другого источника — ошибка `Setup` с именем метрики.
+  - Совпадение с инструментом OTel, созданным после `Setup`: в выдаче остаётся OTel, ошибка уходит в лог.
+  - Ошибка или паника источника при сборе не ломает выдачу.
+  - При `OTEL_METRICS_EXPORTER=otlp`/`none` и `OTEL_SDK_DISABLED` источники не собираются, `Setup` пишет одно предупреждение.
+- README: раздел «Переезд с `client_golang` и сторонние коллекторы». Пример `ExampleWithPrometheusGatherer`.
+
 ### Изменено
 
 - Требование `github.com/a1exv1/go-platform-core` v0.3.0 → v0.4.0. Тексты ошибок разбора `config.Load` в ядре изменились; тесты `otelx` на них не опираются.
 - Общий CI `go-platform-ci` v0.3.0 → v0.5.0: инструменты скачиваются готовыми бинарниками с проверкой sha256 (нужен исходящий доступ к `github.com`).
 - `.gitignore` приведён к эталону платформы; отслеживаемые `.DS_Store` убраны из репозитория.
+- `github.com/prometheus/client_model` перешёл из indirect в direct (тип `dto.MetricFamily` из API `prometheus.Gatherer`). Новых модулей в графе нет.
+
+### Что сделать руками
+
+Ничего. При переезде с `client_golang` уберите `collectors.NewProcessCollector` из реестра, который передаёте в `WithPrometheusGatherer` (`otelx` уже отдаёт `process_*`), и не передавайте этот реестр в `promhttp.HandlerOpts.Registry`.
 
 ## [0.2.0] - 2026-12-19
 
@@ -82,6 +100,7 @@
 2. Имя пакета (`otelx`), API и переменные `OTEL_*` не изменились. Переход ядра на новый путь — в разделе «Что сделать руками» CHANGELOG `go-platform-core` v0.2.0.
 3. В конфигурации линтеров (depguard) заменить разрешённый путь на `github.com/a1exv1/go-platform-otelx`.
 
-[Unreleased]: https://github.com/a1exv1/go-platform-otelx/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/a1exv1/go-platform-otelx/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/a1exv1/go-platform-otelx/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/a1exv1/go-platform-otelx/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/a1exv1/go-platform-otelx/releases/tag/v0.1.0

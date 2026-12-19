@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sync"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/propagation"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -34,6 +35,8 @@ type options struct {
 	propagator     propagation.TextMapPropagator
 	resourceAttrs  []attribute.KeyValue
 	noGlobal       bool
+	promCollectors []prometheus.Collector
+	promGatherers  []prometheus.Gatherer
 
 	// Что из переданного опциями уже отдано провайдеру: его остановит
 	// Shutdown провайдера. Остальное закрывает closeUnused.
@@ -183,4 +186,50 @@ func WithResourceAttributes(attrs ...attribute.KeyValue) Option {
 // глобальный обработчик OTel, а не в логгер otelx.
 func WithoutGlobal() Option {
 	return func(o *options) { o.noGlobal = true }
+}
+
+// WithPrometheusCollectors добавляет коллекторы client_golang в
+// [Telemetry.MetricsHandler] рядом с метриками OTel; несколько вызовов
+// складываются. Это мост на время переезда с client_golang (цель — метрики
+// через OTel Meter) и способ подключить библиотеку, которая отдаёт
+// prometheus.Collector. Имена и метки отдаются как есть: без перевода,
+// префиксов и меток ресурса. Реестр otelx наружу не отдаётся,
+// prometheus.DefaultRegisterer не используется.
+//
+// Работает только при MetricsExporter prometheus; иначе (otlp, none,
+// OTEL_SDK_DISABLED) коллекторы не вызываются, а Setup пишет одно
+// предупреждение.
+//
+// Setup вызывает чужой код: Describe при регистрации и Collect при пробном
+// сборе. Совпадение имени метрики с метрикой otelx (process_*, runtime-метрики
+// OTel) или другого источника — ошибка Setup. Ошибка или паника в Collect не
+// роняет ни Setup, ни выдачу: причина уходит в лог. Паника в Describe роняет
+// процесс при Setup — client_golang вызывает Describe в своей горутине;
+// коллектор, которому не доверяют, подключайте через [WithPrometheusGatherer]
+// со своим реестром: там Register вызывает сервис.
+//
+// Коллекторы не останавливаются: у prometheus.Collector нет жизненного цикла.
+func WithPrometheusCollectors(cs ...prometheus.Collector) Option {
+	return func(o *options) {
+		for _, c := range cs {
+			if c != nil {
+				o.promCollectors = append(o.promCollectors, c)
+			}
+		}
+	}
+}
+
+// WithPrometheusGatherer добавляет в [Telemetry.MetricsHandler] метрики
+// prometheus.Gatherer, которым владеет сервис, — обычно своего
+// prometheus.NewRegistry(); несколько вызовов складываются. Так подключают
+// библиотеку, которая принимает prometheus.Registerer, и весь реестр сервиса
+// при переезде с client_golang. Условия и проверки — как у
+// [WithPrometheusCollectors]: Setup один раз вызывает Gather, совпадение имён
+// — ошибка Setup, ошибка и паника Gather не роняют ни Setup, ни выдачу.
+func WithPrometheusGatherer(g prometheus.Gatherer) Option {
+	return func(o *options) {
+		if g != nil {
+			o.promGatherers = append(o.promGatherers, g)
+		}
+	}
 }
