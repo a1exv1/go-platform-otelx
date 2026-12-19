@@ -73,3 +73,31 @@ func TestShutdownFlushesSuppressed(t *testing.T) {
 		}
 	})
 }
+
+// Колбэк таймера закрытого окна, сработавший одновременно с flush, не
+// закрывает новое окно той же ошибки и не пишет итог второй раз.
+func TestErrorLoggerStaleTimerAfterFlush(t *testing.T) {
+	var buf syncBuffer
+	l := newErrorLogger(t.Context(), slog.New(slog.NewJSONHandler(&buf, nil)))
+	l.Handle(errors.New("export failed"))
+	l.Handle(errors.New("export failed"))
+	l.mu.Lock()
+	stale := l.seen["export failed"]
+	l.mu.Unlock()
+	l.flush() // первая строка + итог suppressed=1
+
+	l.Handle(errors.New("export failed")) // новое окно
+	l.Handle(errors.New("export failed"))
+	l.closeWindow("export failed", stale) // запоздавший колбэк старого таймера
+
+	l.mu.Lock()
+	current, ok := l.seen["export failed"]
+	l.mu.Unlock()
+	if !ok || current == stale || current.suppressed != 1 {
+		t.Fatalf("new window closed by a stale timer: ok=%v suppressed=%v", ok, current)
+	}
+	if n := len(buf.lines()); n != 3 {
+		t.Errorf("got %d lines, want 3 (first, summary on flush, first of new window):\n%s", n, strings.Join(buf.lines(), "\n"))
+	}
+	l.flush()
+}

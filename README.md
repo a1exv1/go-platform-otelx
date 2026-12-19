@@ -6,7 +6,7 @@
 
 | Пакет | Назначение |
 |---|---|
-| `otelx` | `Setup`, `Telemetry` (`Shutdown`, `MetricsHandler`, `TracerProvider`, `MeterProvider`), `Config` |
+| `otelx` | `Setup`, `Telemetry` (`Shutdown`, `ForceFlush`, `MetricsHandler`, `TracerProvider`, `MeterProvider`, `Propagator`), `Config`, опции `With*` |
 
 ## Установка
 
@@ -66,14 +66,87 @@ func run(ctx context.Context) (err error) {
 
 `OTEL_*` — стандарт OpenTelemetry и никогда не префиксуются: сервис встраивает `otelx.Config` без `envPrefix`.
 
-| Переменная | По умолчанию | Значения |
-|---|---|---|
-| `OTEL_SDK_DISABLED` | `false` | `true` — noop-провайдеры |
-| `OTEL_TRACES_EXPORTER` | `otlp` | `otlp` \| `none` |
-| `OTEL_METRICS_EXPORTER` | `prometheus` (стандарт OTel — `otlp`) | `prometheus` \| `otlp` \| `none` |
-| прочие стандартные `OTEL_*` | по спецификации OTel | читают экспортёры и SDK |
+`otelx.Config` следует контракту конфига платформы ([ADR 0016 go-platform-core](https://github.com/a1exv1/go-platform-core/blob/main/docs/adr/0016-config-defaults-in-code.md)): нулевое значение поля — значение по умолчанию, его подставляет `Setup`. Поэтому `otelx.Config{}`, заполненный не из окружения, работает так же, как пустое окружение. После `config.Load` незаданные поля остаются пустыми.
 
-OTLP поддерживается только по `http/protobuf`. Если у сигнала с экспортёром `otlp` итоговый протокол другой (`OTEL_EXPORTER_OTLP_TRACES_PROTOCOL`/`..._METRICS_PROTOCOL`, а при пустом — `OTEL_EXPORTER_OTLP_PROTOCOL`), `otelx.Config.Validate` возвращает ошибку уже при `config.Load`. При `OTEL_TRACES_EXPORTER=none` спаны по умолчанию не записываются, `trace_id` в логах остаётся. Локально без коллектора задавайте `OTEL_TRACES_EXPORTER=none`.
+| Переменная | Поле `Config` | По умолчанию (подставляет `Setup`) | Значения |
+|---|---|---|---|
+| `OTEL_SDK_DISABLED` | `Disabled` | `false` | `true` — noop-провайдеры |
+| `OTEL_TRACES_EXPORTER` | `TracesExporter` | `otlp` | `otlp` \| `none` |
+| `OTEL_METRICS_EXPORTER` | `MetricsExporter` | `prometheus` (стандарт OTel — `otlp`) | `prometheus` \| `otlp` \| `none` |
+| `OTEL_EXPORTER_OTLP_PROTOCOL`, `..._TRACES_PROTOCOL`, `..._METRICS_PROTOCOL` | `Protocol`, `TracesProtocol`, `MetricsProtocol` | `http/protobuf` | только `http/protobuf` |
+
+OTLP поддерживается только по `http/protobuf`. Если у сигнала с экспортёром `otlp` итоговый протокол другой (протокол сигнала, а при пустом — общий), `otelx.Config.Validate` возвращает ошибку уже при `config.Load`; для `grpc` — `errors.Is(err, otelx.ErrGRPCProtocol)`. Ошибка называет поле Go (`TracesProtocol`), а не переменную. При `OTEL_TRACES_EXPORTER=none` спаны по умолчанию не записываются, `trace_id` в логах остаётся. Локально без коллектора задавайте `OTEL_TRACES_EXPORTER=none`.
+
+### Переменные, которые читает не `Config`
+
+Правило платформы — библиотека читает конфиг только из переданной структуры. Исключение — стандартные `OTEL_*`: их читают SDK и экспортёры из окружения процесса сами ([ADR 0005](docs/adr/0005-config-contract-and-extension-points.md)). Каждую, кроме перечисленных пробелов, можно перекрыть из кода:
+
+| Переменная | Кто читает | Перекрытие из кода |
+|---|---|---|
+| `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | SDK; `otelx` смотрит `OTEL_TRACES_SAMPLER` для правила `none` | `WithSampler` |
+| `OTEL_SERVICE_NAME` | SDK; `otelx` предупреждает о расхождении с `SERVICE_NAME` | всегда перекрыта `buildinfo` |
+| `OTEL_RESOURCE_ATTRIBUTES` | SDK | `WithResourceAttributes` |
+| `OTEL_EXPORTER_OTLP_*` (endpoint, headers, timeout, compression, сертификаты, по сигналам) | экспортёры OTLP | `WithSpanExporter`, `WithMetricExporter` |
+| `OTEL_BSP_*` | SDK, batch-процессор | `OTEL_TRACES_EXPORTER=none` + `WithSpanProcessor(sdktrace.NewBatchSpanProcessor(exp, ...))` |
+| `OTEL_METRIC_EXPORT_*` | SDK, periodic reader | `OTEL_METRICS_EXPORTER=none` + `WithMetricReader(sdkmetric.NewPeriodicReader(exp, ...))` |
+| `OTEL_SPAN_*_LIMIT`, `OTEL_ATTRIBUTE_*_LIMIT`, `OTEL_EVENT_ATTRIBUTE_COUNT_LIMIT`, `OTEL_LINK_ATTRIBUTE_COUNT_LIMIT` | SDK | нет (пробел) |
+| `OTEL_METRICS_EXEMPLAR_FILTER` | SDK | нет (пробел) |
+| `OTEL_GO_X_*` | SDK, экспортёры | нет, намеренно: экспериментальные флаги |
+| `OTEL_PROPAGATORS` | не читается | `WithPropagator` |
+
+## Точки расширения
+
+| Опция | Что делает |
+|---|---|
+| `WithSpanProcessor(p)` | добавляет процессор спанов после процессора экспортёра; при `none` спаны идут только в свои процессоры |
+| `WithMetricReader(r)` | добавляет reader метрик; при `none` провайдер работает со своими reader |
+| `WithView(views...)` | views для всех reader (границы гистограмм, атрибуты, имена) |
+| `WithSampler(s)` | sampler; важнее `OTEL_TRACES_SAMPLER` и правила `none` |
+| `WithPropagator(p)` | propagator вместо tracecontext + baggage; действует и при `OTEL_SDK_DISABLED` |
+| `WithResourceAttributes(attrs...)` | атрибуты ресурса; важнее `OTEL_RESOURCE_ATTRIBUTES`, но `service.*` всегда из `buildinfo` (с предупреждением) |
+| `WithSpanExporter(e)`, `WithMetricExporter(e)` | свой экспортёр OTLP: адрес, заголовки, TLS из кода |
+| `WithoutGlobal()` | не регистрировать глобальные провайдеры, propagator и обработчик ошибок |
+| `WithLogger(l)` | логгер ошибок экспорта и предупреждений |
+
+Процессоры, reader и экспортёры из опций принадлежат `Telemetry`: их останавливает `tel.Shutdown`, а если `Setup` вернул ошибку — они уже остановлены. Сами их не останавливайте.
+
+Доля выборки, когда конфиг загружается не из окружения (поля в `Config` для неё нет):
+
+```go
+tel, err := otelx.Setup(ctx, cfg.OTel, info,
+	otelx.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(cfg.SampleRatio))))
+```
+
+### Приложения-задачи
+
+Задача (`lifecycle.Task`) может отправить телеметрию сразу, как работа сделана, не дожидаясь остановки остальных компонентов: `tel.ForceFlush(ctx)`. Провайдеры продолжают работать, `tel.Shutdown` в `defer` остаётся. Пример — `ExampleTelemetry_ForceFlush` в [example_extension_test.go](example_extension_test.go).
+
+### Без глобальной регистрации
+
+```go
+tel, err := otelx.Setup(ctx, cfg.OTel, info, otelx.WithoutGlobal())
+// ...
+// Модули платформы принимают провайдеры опциями (соглашения, «Стиль API»);
+// mod — любой из них.
+x := mod.New(cfg.Mod,
+	mod.WithTracerProvider(tel.TracerProvider()),
+	mod.WithMeterProvider(tel.MeterProvider()))
+```
+
+Propagator модулям передаётся так же: `tel.Propagator()`. Ошибки экспорта SDK в этом режиме идут в глобальный обработчик OTel (по умолчанию — stderr), а не в логгер `otelx`.
+
+### Без `Setup`
+
+Модули платформы инструментируются через OTel API и получают провайдеры опциями (`WithTracerProvider`, `WithMeterProvider`); ни один из них не импортирует `otelx`. Поэтому сервис может не вызывать `otelx.Setup` и поставить свои провайдеры — собранные вручную или полученные от другой библиотеки:
+
+```go
+tp := sdktrace.NewTracerProvider(sdktrace.WithBatcher(exp), sdktrace.WithResource(res))
+defer func() { _ = tp.Shutdown(context.WithoutCancel(ctx)) }()
+
+x := mod.New(cfg.Mod, mod.WithTracerProvider(tp)) // mod — любой модуль платформы
+```
+
+Без опции модуль берёт глобальные провайдеры (`otel.GetTracerProvider()`), поэтому достаточно и `otel.SetTracerProvider(tp)` в `main`. Тогда resource, registry Prometheus, трансляцию имён метрик и вывод ошибок экспорта в slog сервис настраивает сам.
 
 ## Требования к сервису и чарту
 
@@ -108,5 +181,5 @@ Renovate (пресет `library` из go-platform-ci) обновляет вер�
 
 - [Спецификация](https://github.com/a1exv1/go-platform-core/blob/main/docs/superpowers/specs/2026-12-16-platform-core-design.md) (репозиторий `go-platform-core`, раздел `otelx`)
 - [Соглашения платформы](https://github.com/a1exv1/go-platform-template/blob/main/docs/platform/conventions.md) (репозиторий `go-platform-template`)
-- [Решения (ADR)](docs/adr/)
+- [Решения (ADR)](docs/adr/); контракт конфига и опции — [ADR 0005](docs/adr/0005-config-contract-and-extension-points.md)
 - [CHANGELOG](CHANGELOG.md)
