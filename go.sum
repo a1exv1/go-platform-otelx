@@ -1,5 +1,5 @@
-github.com/a1exv1/go-platform-core v0.3.0 h1:T9D3yESswN3QozZVGGsSyqy7LJMSKP/PzaZBeIYomKc=
-github.com/a1exv1/go-platform-core v0.3.0/go.mod h1:tqdNzHH2yLdEFoetUWbGVAA9lGziP0mc6qALsNjL7yo=
+github.com/a1exv1/go-platform-core v0.4.0 h1:cBvWex5rnX2Ud6NDWLgiaminKBRv4f0hP03Q6vpYZPk=
+github.com/a1exv1/go-platform-core v0.4.0/go.mod h1:tqdNzHH2yLdEFoetUWbGVAA9lGziP0mc6qALsNjL7yo=
 github.com/beorn7/perks v1.0.1 h1:VlbKKnNfV8bJzeqoa4cOKqO6bYr3WgKZxO8Z16+hsOM=
 github.com/beorn7/perks v1.0.1/go.mod h1:G2ZrVWU2WbWT9wwq4/hrbKbnv/1ERSJQ0ibhJ6rlkpw=
 github.com/caarlos0/env/v11 v11.4.2 h1:fosEVW/SjFBBzATf+buI6vsAfOzXxPrchST/RNzmBWQ=
