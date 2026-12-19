@@ -105,6 +105,7 @@ OTLP поддерживается только по `http/protobuf`. Если у
 | `WithPropagator(p)` | propagator вместо tracecontext + baggage; действует и при `OTEL_SDK_DISABLED` |
 | `WithResourceAttributes(attrs...)` | атрибуты ресурса; важнее `OTEL_RESOURCE_ATTRIBUTES`, но `service.*` всегда из `buildinfo` (с предупреждением) |
 | `WithSpanExporter(e)`, `WithMetricExporter(e)` | свой экспортёр OTLP: адрес, заголовки, TLS из кода |
+| `WithPrometheusCollectors(cs...)`, `WithPrometheusGatherer(g)` | метрики `client_golang` в `/metrics` рядом с OTel — см. «Переезд с `client_golang`» |
 | `WithoutGlobal()` | не регистрировать глобальные провайдеры, propagator и обработчик ошибок |
 | `WithLogger(l)` | логгер ошибок экспорта и предупреждений |
 
@@ -116,6 +117,35 @@ OTLP поддерживается только по `http/protobuf`. Если у
 tel, err := otelx.Setup(ctx, cfg.OTel, info,
 	otelx.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(cfg.SampleRatio))))
 ```
+
+### Переезд с `client_golang` и сторонние коллекторы
+
+Цель — метрики через OTel `Meter`. `WithPrometheusCollectors(cs...)` и `WithPrometheusGatherer(g)` — мост на время переезда и способ подключить библиотеку, которая пишет метрики через `client_golang`. Их метрики отдаются в `tel.MetricsHandler()` рядом с метриками OTel под исходными именами и с исходными метками. Реестр `otelx` наружу не отдаётся, `prometheus.DefaultRegisterer` не используется. Решения — [ADR 0006](docs/adr/0006-prometheus-collectors.md).
+
+1. **Уберите `collectors.NewProcessCollector` из своего реестра.** `otelx` уже отдаёт `process_*`, совпадение имён — ошибка `Setup` с подсказкой. По той же причине не передавайте свой реестр в `promhttp.HandlerOpts.Registry`: `/metrics` теперь отдаёт `otelx`, и `promhttp_metric_handler_errors_total` у него свой. `collectors.NewGoCollector` можно оставить на время переезда: его старые имена не совпадают с runtime-метриками OTel и живут рядом с ними. Уберите его после перевода дашбордов:
+
+   | `client_golang` | OTel (`otelx`) |
+   |---|---|
+   | `go_goroutines` | `go_goroutine_count` |
+   | `go_memstats_alloc_bytes_total` | `go_memory_allocated_bytes_total` |
+   | `go_memstats_mallocs_total` | `go_memory_allocations_total` |
+   | `go_sched_gomaxprocs_threads` | `go_processor_limit` |
+
+2. **Свой реестр сервиса или библиотека, которая принимает `Registerer`:**
+
+   ```go
+   reg := prometheus.NewRegistry() // не prometheus.DefaultRegisterer
+   queue := queuelib.New(queuelib.WithRegisterer(reg))
+   tel, err := otelx.Setup(ctx, cfg.OTel, info, otelx.WithPrometheusGatherer(reg))
+   ```
+
+   **Библиотека отдаёт коллектор:** `otelx.WithPrometheusCollectors(collectors.NewDBStatsCollector(db, "main"))`.
+
+3. **Конфликт имён.** Совпадение имени с метрикой `otelx` (`process_*`, runtime-метрики OTel, `target_info`) или между источниками — ошибка `Setup` с именем метрики. Инструмент OTel, созданный после `Setup`, может совпасть со старой метрикой (переносите метрику — уберите старую в том же изменении). В этом случае в выдаче остаётся метрика OTel, а ошибка с именем метрики пишется в лог с ограничением частоты.
+4. **`Setup` вызывает чужой код:** `Describe` при регистрации коллектора и один пробный сбор. Ошибка или паника при сборе не роняет ни `Setup`, ни `/metrics`, причина уходит в лог. Паника в `Describe` коллектора из `WithPrometheusCollectors` роняет процесс при старте. Коллектор, которому не доверяете, регистрируйте в своём реестре и передавайте `WithPrometheusGatherer`.
+5. **Без обработчика Prometheus** (`OTEL_METRICS_EXPORTER=otlp` или `none`, `OTEL_SDK_DISABLED=true`) источники не собираются, `Setup` пишет одно предупреждение с числом источников, `/metrics` отвечает 404. Метрики `client_golang` в OTLP не попадают.
+
+Пример — `ExampleWithPrometheusGatherer` в [example_prometheus_test.go](example_prometheus_test.go).
 
 ### Приложения-задачи
 
@@ -181,5 +211,5 @@ Renovate (пресет `library` из go-platform-ci) обновляет вер�
 
 - [Спецификация](https://github.com/a1exv1/go-platform-core/blob/main/docs/superpowers/specs/2026-12-16-platform-core-design.md) (репозиторий `go-platform-core`, раздел `otelx`)
 - [Соглашения платформы](https://github.com/a1exv1/go-platform-template/blob/main/docs/platform/conventions.md) (репозиторий `go-platform-template`)
-- [Решения (ADR)](docs/adr/); контракт конфига и опции — [ADR 0005](docs/adr/0005-config-contract-and-extension-points.md)
+- [Решения (ADR)](docs/adr/); контракт конфига и опции — [ADR 0005](docs/adr/0005-config-contract-and-extension-points.md), сторонние коллекторы Prometheus — [ADR 0006](docs/adr/0006-prometheus-collectors.md)
 - [CHANGELOG](CHANGELOG.md)
