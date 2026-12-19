@@ -65,8 +65,8 @@ func TestConfigValidate(t *testing.T) {
 	}{
 		{Config{TracesExporter: "otlp", MetricsExporter: "prometheus"}, ""},
 		{Config{TracesExporter: "none", MetricsExporter: "otlp"}, ""},
-		{Config{TracesExporter: "jaeger", MetricsExporter: "none"}, "OTEL_TRACES_EXPORTER"},
-		{Config{TracesExporter: "none", MetricsExporter: "console"}, "OTEL_METRICS_EXPORTER"},
+		{Config{TracesExporter: "jaeger", MetricsExporter: "none"}, "TracesExporter"},
+		{Config{TracesExporter: "none", MetricsExporter: "console"}, "MetricsExporter"},
 	} {
 		err := tc.cfg.Validate()
 		if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
@@ -90,12 +90,12 @@ func TestProtocolValidation(t *testing.T) {
 		grpc    bool
 	}{
 		{"default", otlpBoth, "", false},
-		{"general grpc", with(otlpBoth, func(c *Config) { c.Protocol = "grpc" }), "OTEL_EXPORTER_OTLP_PROTOCOL", true},
+		{"general grpc", with(otlpBoth, func(c *Config) { c.Protocol = "grpc" }), "Protocol=grpc", true},
 		{"signal overrides general", with(otlpBoth, func(c *Config) {
 			c.Protocol, c.TracesProtocol, c.MetricsProtocol = "grpc", "http/protobuf", "http/protobuf"
 		}), "", false},
-		{"traces grpc case and space", with(otlpBoth, func(c *Config) { c.TracesProtocol = " GRPC " }), "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", true},
-		{"http/json unsupported", with(otlpBoth, func(c *Config) { c.MetricsProtocol = "http/json" }), "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", false},
+		{"traces grpc case and space", with(otlpBoth, func(c *Config) { c.TracesProtocol = " GRPC " }), "TracesProtocol", true},
+		{"http/json unsupported", with(otlpBoth, func(c *Config) { c.MetricsProtocol = "http/json" }), "MetricsProtocol", false},
 		{"case-insensitive http/protobuf", with(otlpBoth, func(c *Config) { c.Protocol = "HTTP/Protobuf" }), "", false},
 		{"grpc ignored without otlp", Config{TracesExporter: "none", MetricsExporter: "prometheus", Protocol: "grpc", MetricsProtocol: "grpc"}, "", false},
 	} {
@@ -167,6 +167,103 @@ func TestPropagator(t *testing.T) {
 		}
 	}
 	_ = otel.GetTextMapPropagator()
+}
+
+func TestPropagatorOption(t *testing.T) {
+	tel := setup(t, Config{TracesExporter: "none", MetricsExporter: "none"},
+		WithPropagator(propagation.TraceContext{}), WithPropagator(nil))
+	want := []string{"traceparent", "tracestate"}
+	if got := otel.GetTextMapPropagator().Fields(); !slices.Equal(got, want) {
+		t.Errorf("global propagator fields = %v, want %v", got, want)
+	}
+	if got := tel.Propagator().Fields(); !slices.Equal(got, want) {
+		t.Errorf("Propagator().Fields() = %v, want %v", got, want)
+	}
+}
+
+func TestDefaultPropagatorAccessor(t *testing.T) {
+	tel := setup(t, Config{TracesExporter: "none", MetricsExporter: "none"})
+	if fields := tel.Propagator().Fields(); !slices.Contains(fields, "baggage") || !slices.Contains(fields, "traceparent") {
+		t.Errorf("Propagator().Fields() = %v, want tracecontext and baggage", fields)
+	}
+}
+
+// globals — снимок глобального состояния OTel с узнаваемыми значениями.
+type globals struct {
+	tp      *sdktrace.TracerProvider
+	mp      *sdkmetric.MeterProvider
+	handled *[]error
+}
+
+// installGlobals ставит узнаваемые глобальные провайдеры, propagator
+// (только baggage) и обработчик ошибок; restoreGlobals их сбросит.
+func installGlobals(t *testing.T) globals {
+	t.Helper()
+	restoreGlobals(t)
+	g := globals{tp: sdktrace.NewTracerProvider(), mp: sdkmetric.NewMeterProvider(), handled: new([]error)}
+	t.Cleanup(func() {
+		ctx := context.WithoutCancel(t.Context())
+		_ = g.tp.Shutdown(ctx)
+		_ = g.mp.Shutdown(ctx)
+	})
+	otel.SetTracerProvider(g.tp)
+	otel.SetMeterProvider(g.mp)
+	otel.SetTextMapPropagator(propagation.Baggage{})
+	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) { *g.handled = append(*g.handled, err) }))
+	return g
+}
+
+func (g globals) check(t *testing.T) {
+	t.Helper()
+	if otel.GetTracerProvider() != g.tp {
+		t.Error("global TracerProvider changed")
+	}
+	if otel.GetMeterProvider() != g.mp {
+		t.Error("global MeterProvider changed")
+	}
+	if fields := otel.GetTextMapPropagator().Fields(); !slices.Equal(fields, []string{"baggage"}) {
+		t.Errorf("global propagator changed: fields %v", fields)
+	}
+	otel.Handle(errors.New("probe"))
+	if len(*g.handled) != 1 {
+		t.Error("global error handler changed")
+	}
+}
+
+func TestWithoutGlobal(t *testing.T) {
+	g := installGlobals(t)
+	tel, err := Setup(t.Context(), Config{TracesExporter: "none"}, testInfo, WithoutGlobal())
+	if err != nil {
+		t.Fatalf("Setup() = %v", err)
+	}
+	defer func() { _ = tel.Shutdown(t.Context()) }()
+	g.check(t)
+	if _, ok := tel.TracerProvider().(*sdktrace.TracerProvider); !ok {
+		t.Errorf("TracerProvider() = %T, want SDK provider", tel.TracerProvider())
+	}
+	if _, ok := tel.MeterProvider().(*sdkmetric.MeterProvider); !ok {
+		t.Errorf("MeterProvider() = %T, want SDK provider", tel.MeterProvider())
+	}
+}
+
+func TestDisabledWithoutGlobal(t *testing.T) {
+	g := installGlobals(t)
+	tel, err := Setup(t.Context(), Config{Disabled: true}, testInfo, WithoutGlobal(), WithPropagator(propagation.TraceContext{}))
+	if err != nil {
+		t.Fatalf("Setup() = %v", err)
+	}
+	defer func() { _ = tel.Shutdown(t.Context()) }()
+	g.check(t)
+	if fields := tel.Propagator().Fields(); !slices.Equal(fields, []string{"traceparent", "tracestate"}) {
+		t.Errorf("Propagator().Fields() = %v, want the WithPropagator one", fields)
+	}
+}
+
+func TestDisabledAppliesPropagator(t *testing.T) {
+	setup(t, Config{Disabled: true}, WithPropagator(propagation.TraceContext{}))
+	if fields := otel.GetTextMapPropagator().Fields(); !slices.Equal(fields, []string{"traceparent", "tracestate"}) {
+		t.Errorf("global propagator fields = %v, want WithPropagator one with SDK disabled", fields)
+	}
 }
 
 func TestExportErrorsToSlog(t *testing.T) {

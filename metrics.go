@@ -26,7 +26,7 @@ import (
 var prometheusTranslation = otlptranslator.UnderscoreEscapingWithSuffixes
 
 // newMeterProvider создаёт провайдер метрик и хендлер /metrics.
-// nil-провайдер означает noop.
+// nil-провайдер означает noop: экспортёр none и нет своих reader.
 func newMeterProvider(ctx context.Context, cfg Config, res *resource.Resource, o *options) (*sdkmetric.MeterProvider, http.Handler, error) {
 	notFound := http.NotFoundHandler()
 	var (
@@ -35,7 +35,9 @@ func newMeterProvider(ctx context.Context, cfg Config, res *resource.Resource, o
 	)
 	switch cfg.MetricsExporter {
 	case exporterNone:
-		return nil, notFound, nil
+		if len(o.metricReaders) == 0 {
+			return nil, notFound, nil
+		}
 	case exporterPrometheus:
 		// Собственный registry вместо DefaultRegisterer: никаких глобальных
 		// коллекторов. Go-коллектор client_golang не добавляется — его
@@ -61,7 +63,19 @@ func newMeterProvider(ctx context.Context, cfg Config, res *resource.Resource, o
 		reader = sdkmetric.NewPeriodicReader(exp)
 	}
 
-	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader), sdkmetric.WithResource(res))
+	opts := []sdkmetric.Option{sdkmetric.WithResource(res)}
+	if reader != nil {
+		opts = append(opts, sdkmetric.WithReader(reader))
+	}
+	for _, r := range o.metricReaders {
+		opts = append(opts, sdkmetric.WithReader(r))
+	}
+	if len(o.views) > 0 {
+		opts = append(opts, sdkmetric.WithView(o.views...))
+	}
+	mp := sdkmetric.NewMeterProvider(opts...)
+	o.metricsOwned = true
+	o.metricExporterUsed = cfg.MetricsExporter == exporterOTLP
 	if err := runtime.Start(runtime.WithMeterProvider(mp)); err != nil {
 		return nil, nil, errors.Join(fmt.Errorf("otelx: runtime metrics: %w", err), mp.Shutdown(ctx))
 	}

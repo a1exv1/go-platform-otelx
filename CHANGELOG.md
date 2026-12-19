@@ -4,6 +4,40 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-19
+
+Контракт конфига платформы и точки расширения `Setup` ([ADR 0005](docs/adr/0005-config-contract-and-extension-points.md)). Требует `github.com/a1exv1/go-platform-core` v0.3.0. Сигнатуры не изменились, новое API — только добавления; поведение полей `Config` и тексты ошибок `Validate` изменились — см. «Что сделать руками».
+
+### Добавлено
+
+- Опции `Setup`: `WithSpanProcessor`, `WithMetricReader`, `WithView`, `WithSampler`, `WithPropagator`, `WithResourceAttributes`, `WithoutGlobal`.
+- `Telemetry.ForceFlush`: сброс трейсов и метрик без остановки провайдеров — для приложений-задач (`lifecycle.Task`) и воркеров.
+- `Telemetry.Propagator`: действующий propagator, чтобы передавать его модулям при `WithoutGlobal`.
+- README: таблица переменных `OTEL_*`, которые читают SDK и экспортёры, с перекрытием из кода; разделы «Точки расширения», «Без глобальной регистрации», «Без `Setup`». Примеры `ExampleWithSampler`, `ExampleWithoutGlobal`, `ExampleTelemetry_ForceFlush`.
+
+### Изменено
+
+- **Умолчания `Config` — в коде, а не в тегах.** Из `Config` убраны `envDefault`. Нулевое значение поля — умолчание, его подставляет `Setup`: пустой `TracesExporter` — `otlp`, пустой `MetricsExporter` — `prometheus`. `Config{}`, заполненный не из окружения, работает так же, как пустое окружение, и проходит `Validate` (раньше отвергался). Работа `Setup` при загрузке из окружения не изменилась, но сами поля после `config.Load` теперь пустые.
+- `Config.Validate` принимает пустые значения и называет поле Go, а не переменную: `otelx: TracesExporter "jaeger": want otlp or none`, `TracesProtocol`, `Protocol`. Тексты ошибок — не контракт; `ErrGRPCProtocol` по-прежнему находится через `errors.Is`.
+- `WithSpanExporter` и `WithMetricExporter` — штатный способ задать OTLP из кода (адрес, заголовки, TLS), а не только тестовая подмена.
+- Владение: процессоры, reader и экспортёры из опций останавливает `Telemetry.Shutdown`, в том числе неиспользованные (SDK выключен, экспортёр не выбран); если `Setup` вернул ошибку, они уже остановлены.
+- При `OTEL_TRACES_EXPORTER=none` со своими процессорами спанов (`WithSpanProcessor`) корневые спаны записываются: правило «без экспортёра не записывать» действует, только когда спанам некуда идти.
+- Пустые `Version` и `Environment` в `buildinfo.Info` (собранном литералом, а не `buildinfo.New`) больше не записывают пустые `service.version` и `deployment.environment.name` в resource и не перекрывают их.
+- Требование `github.com/a1exv1/go-platform-core` v0.2.0 → v0.3.0.
+
+### Исправлено
+
+- Лог ошибок экспорта: таймер окна, сработавший одновременно с `Shutdown`, мог закрыть новое окно той же ошибки и вывести итоговую строку с числом повторов раньше времени. Теперь таймер закрывает только своё окно.
+
+### Что сделать руками
+
+Потребителям `otelx.Config`:
+
+1. **Действующие значения не читайте из `Config`.** После `config.Load` без `OTEL_TRACES_EXPORTER` поле `cfg.OTel.TracesExporter` теперь `""`, а не `"otlp"`; без `OTEL_METRICS_EXPORTER` поле `cfg.OTel.MetricsExporter` — `""`, а не `"prometheus"`. Код, который сравнивает эти поля (например, решает, вешать ли `/metrics`), должен считать `""` умолчанием или не зависеть от них: `tel.MetricsHandler()` отвечает 404, если метрики не в Prometheus.
+2. **Проверки текста ошибок `Validate` убрать:** достаточно `err != nil`, для gRPC — `errors.Is(err, otelx.ErrGRPCProtocol)`. Ошибки называют поле (`TracesExporter`), а не переменную (`OTEL_TRACES_EXPORTER`).
+3. **Конфиг, заполненный не через `config.Load`,** проверяйте `config.Validate(&cfg)`; пустой `otelx.Config` теперь допустим.
+4. Поднять ядро: `go get github.com/a1exv1/go-platform-core@v0.3.0` (его «Что сделать руками» — в CHANGELOG `go-platform-core` v0.3.0).
+
 ## [0.1.0] - 2026-12-18
 
 Первый выпуск отдельного модуля. Пакет `otelx` перенесён из `github.com/a1exv1/go-platform-core` v0.1.0 без изменений API и поведения ([ADR 0004](docs/adr/0004-separate-module.md)). Требует `github.com/a1exv1/go-platform-core` v0.2.0.
@@ -42,5 +76,6 @@
 2. Имя пакета (`otelx`), API и переменные `OTEL_*` не изменились. Переход ядра на новый путь — в разделе «Что сделать руками» CHANGELOG `go-platform-core` v0.2.0.
 3. В конфигурации линтеров (depguard) заменить разрешённый путь на `github.com/a1exv1/go-platform-otelx`.
 
-[Unreleased]: https://github.com/a1exv1/go-platform-otelx/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/a1exv1/go-platform-otelx/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/a1exv1/go-platform-otelx/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/a1exv1/go-platform-otelx/releases/tag/v0.1.0

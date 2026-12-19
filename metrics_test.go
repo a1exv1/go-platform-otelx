@@ -161,3 +161,158 @@ func TestMetricsNone(t *testing.T) {
 		t.Errorf("MetricsHandler = %d, want 404", code)
 	}
 }
+
+// spyReader — ManualReader, считающий ForceFlush и Shutdown.
+type spyReader struct {
+	*sdkmetric.ManualReader
+	mu                 sync.Mutex
+	flushed, shutdowns int
+}
+
+func newSpyReader() *spyReader { return &spyReader{ManualReader: sdkmetric.NewManualReader()} }
+
+// ForceFlush MeterProvider вызывает только у reader, которые его реализуют.
+func (r *spyReader) ForceFlush(context.Context) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.flushed++
+	return nil
+}
+
+func (r *spyReader) Shutdown(ctx context.Context) error {
+	r.mu.Lock()
+	r.shutdowns++
+	r.mu.Unlock()
+	return r.ManualReader.Shutdown(ctx)
+}
+
+func (r *spyReader) counts() (flushed, shutdowns int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.flushed, r.shutdowns
+}
+
+// collect возвращает метрики reader по имени.
+func collect(t *testing.T, r sdkmetric.Reader) map[string]metricdata.Metrics {
+	t.Helper()
+	var rm metricdata.ResourceMetrics
+	if err := r.Collect(t.Context(), &rm); err != nil {
+		t.Fatalf("Collect() = %v", err)
+	}
+	out := map[string]metricdata.Metrics{}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			out[m.Name] = m
+		}
+	}
+	return out
+}
+
+func TestMetricsNoneWithReader(t *testing.T) {
+	r := newSpyReader()
+	tel := setup(t, Config{TracesExporter: "none", MetricsExporter: "none"}, WithMetricReader(r), WithMetricReader(nil))
+	c, _ := tel.MeterProvider().Meter("t").Int64Counter("app.requests")
+	c.Add(t.Context(), 1)
+	if _, ok := collect(t, r)["app.requests"]; !ok {
+		t.Error("own reader does not see the metric with MetricsExporter none")
+	}
+	if code := status(t, tel.MetricsHandler()); code != http.StatusNotFound {
+		t.Errorf("MetricsHandler = %d, want 404", code)
+	}
+}
+
+func TestMetricReaderAddsToPrometheus(t *testing.T) {
+	r := newSpyReader()
+	tel := setup(t, Config{TracesExporter: "none"}, WithMetricReader(r))
+	c, _ := tel.MeterProvider().Meter("t").Int64Counter("app.requests")
+	c.Add(t.Context(), 1)
+	if _, ok := collect(t, r)["app.requests"]; !ok {
+		t.Error("own reader does not see the metric")
+	}
+	if body := scrape(t, tel); !strings.Contains(body, "app_requests_total") {
+		t.Error("/metrics lacks app_requests_total")
+	}
+}
+
+func TestOwnedReaderFlushAndShutdown(t *testing.T) {
+	r := newSpyReader()
+	tel := setup(t, Config{TracesExporter: "none", MetricsExporter: "none"}, WithMetricReader(r))
+	if err := tel.ForceFlush(t.Context()); err != nil {
+		t.Fatalf("ForceFlush() = %v", err)
+	}
+	if flushed, shutdowns := r.counts(); flushed != 1 || shutdowns != 0 {
+		t.Errorf("after ForceFlush: flushed=%d shutdowns=%d, want 1 and 0", flushed, shutdowns)
+	}
+	if err := tel.Shutdown(t.Context()); err != nil {
+		t.Fatalf("Shutdown() = %v", err)
+	}
+	if _, shutdowns := r.counts(); shutdowns != 1 {
+		t.Errorf("after Shutdown: shutdowns=%d, want 1", shutdowns)
+	}
+
+	unused := newSpyReader()
+	tel = setup(t, Config{Disabled: true}, WithMetricReader(unused))
+	if err := tel.Shutdown(t.Context()); err != nil {
+		t.Fatalf("Shutdown() = %v", err)
+	}
+	if _, shutdowns := unused.counts(); shutdowns != 1 {
+		t.Errorf("reader unused with SDK disabled: shutdowns=%d, want 1", shutdowns)
+	}
+}
+
+func bucketsView(name string, bounds ...float64) sdkmetric.View {
+	return sdkmetric.NewView(sdkmetric.Instrument{Name: name},
+		sdkmetric.Stream{Aggregation: sdkmetric.AggregationExplicitBucketHistogram{Boundaries: bounds}})
+}
+
+func TestViewAppliesToAllReaders(t *testing.T) {
+	r := newSpyReader()
+	tel := setup(t, Config{TracesExporter: "none"}, WithMetricReader(r), WithView(bucketsView("app.latency", 1, 2)))
+	h, _ := tel.MeterProvider().Meter("t").Float64Histogram("app.latency", metric.WithUnit("s"))
+	h.Record(t.Context(), 1.5)
+
+	m, ok := collect(t, r)["app.latency"]
+	if !ok {
+		t.Fatal("own reader lacks app.latency")
+	}
+	hist, _ := m.Data.(metricdata.Histogram[float64])
+	if len(hist.DataPoints) != 1 || !slices.Equal(hist.DataPoints[0].Bounds, []float64{1, 2}) {
+		t.Errorf("own reader bounds = %+v, want [1 2]", hist.DataPoints)
+	}
+	buckets := regexp.MustCompile(`(?m)^app_latency_seconds_bucket\{`).FindAllString(scrape(t, tel), -1)
+	if len(buckets) != 3 { // 1, 2, +Inf
+		t.Errorf("/metrics has %d app_latency_seconds buckets, want 3", len(buckets))
+	}
+}
+
+func TestViewsAccumulate(t *testing.T) {
+	r := newSpyReader()
+	rename := func(from, to string) sdkmetric.View {
+		return sdkmetric.NewView(sdkmetric.Instrument{Name: from}, sdkmetric.Stream{Name: to})
+	}
+	tel := setup(t, Config{TracesExporter: "none", MetricsExporter: "none"}, WithMetricReader(r),
+		WithView(rename("app.a", "app.a2")), WithView(rename("app.b", "app.b2"), nil))
+	m := tel.MeterProvider().Meter("t")
+	a, _ := m.Int64Counter("app.a")
+	b, _ := m.Int64Counter("app.b")
+	a.Add(t.Context(), 1)
+	b.Add(t.Context(), 1)
+	got := collect(t, r)
+	for _, name := range []string{"app.a2", "app.b2"} {
+		if _, ok := got[name]; !ok {
+			t.Errorf("metric %s missing: views must accumulate", name)
+		}
+	}
+}
+
+// View, переименовывающий метрику, проходит трансляцию имён Prometheus.
+func TestViewRenameWithPrometheus(t *testing.T) {
+	view := sdkmetric.NewView(sdkmetric.Instrument{Name: "app.latency"}, sdkmetric.Stream{Name: "app.renamed"})
+	tel := setup(t, Config{TracesExporter: "none"}, WithView(view))
+	h, _ := tel.MeterProvider().Meter("t").Float64Histogram("app.latency", metric.WithUnit("s"))
+	h.Record(t.Context(), 0.1)
+	body := scrape(t, tel)
+	if !strings.Contains(body, "# TYPE app_renamed_seconds histogram") || strings.Contains(body, "app_latency") {
+		t.Errorf("/metrics after rename view:\n%s", regexp.MustCompile(`(?m)^# TYPE app.*$`).FindAllString(body, -1))
+	}
+}

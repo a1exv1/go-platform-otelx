@@ -46,22 +46,30 @@ func (l *errorLogger) Handle(err error) {
 		l.mu.Unlock()
 		return
 	}
-	l.seen[msg] = &errorWindow{
-		err:   err,
-		timer: time.AfterFunc(errorRepeatInterval, func() { l.closeWindow(msg) }),
-	}
+	w := &errorWindow{err: err}
+	// Таймер закрывает именно это окно: колбэк, сработавший одновременно с
+	// flush, не должен закрыть новое окно той же ошибки.
+	w.timer = time.AfterFunc(errorRepeatInterval, func() { l.closeWindow(msg, w) })
+	l.seen[msg] = w
 	l.mu.Unlock()
 	l.write(err, 0)
 }
 
-// closeWindow закрывает окно ошибки msg и пишет итог, если были повторы.
-func (l *errorLogger) closeWindow(msg string) {
+// closeWindow закрывает окно w ошибки msg и пишет итог, если были повторы.
+// Если w уже закрыто (flush) и, возможно, заменено новым окном, ничего не
+// делает: таймер мог сработать и ждать mu, пока flush закрывал окна, а
+// Timer.Stop такой колбэк не отменяет.
+func (l *errorLogger) closeWindow(msg string, w *errorWindow) {
 	l.mu.Lock()
-	w, ok := l.seen[msg]
+	if l.seen[msg] != w {
+		l.mu.Unlock()
+		return
+	}
 	delete(l.seen, msg)
+	suppressed, err := w.suppressed, w.err
 	l.mu.Unlock()
-	if ok && w.suppressed > 0 {
-		l.write(w.err, w.suppressed)
+	if suppressed > 0 {
+		l.write(err, suppressed)
 	}
 }
 
